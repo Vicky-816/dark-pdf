@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Dark PDF"><title>CollaNote Dark PDF</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--tx:#1c2430;--mut:#667085;--ac:#3b6fd4;--acx:#fff;--bd:#d8dde6;--ok:#1f8a4c;--er:#c0392b;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171c;--card:#1d2229;--tx:#e8ecf2;--mut:#98a2b3;--ac:#6b9bff;--acx:#0b1220;--bd:#2f3742;--ok:#4cc380;--er:#ff7b6b}}
+:root[data-theme="dark"]{--bg:#14171c;--card:#1d2229;--tx:#e8ecf2;--mut:#98a2b3;--ac:#6b9bff;--acx:#0b1220;--bd:#2f3742;--ok:#4cc380;--er:#ff7b6b}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;justify-content:center;padding:20px}
+main{width:100%;max-width:560px}
+h1{font-size:22px;margin:8px 0 4px}p.sub{color:var(--mut);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:20px}
+#drop{border:2px dashed var(--bd);border-radius:14px;padding:34px 14px;text-align:center;cursor:pointer;display:block}
+#drop.on{border-color:var(--ac)}#drop b{display:block;font-size:17px}#drop span{color:var(--mut);font-size:14px}
+input[type=file]{display:none}
+button{width:100%;margin-top:14px;padding:14px;border:0;border-radius:12px;background:var(--ac);color:var(--acx);font-size:17px;font-weight:600}
+button:disabled{opacity:.45}
+.bar{height:10px;border-radius:6px;background:var(--bd);overflow:hidden;margin-top:14px;display:none}
+.bar i{display:block;height:100%;width:0;background:var(--ac)}
+#msg{margin-top:12px;color:var(--mut);font-size:14px;min-height:20px;word-break:break-word}
+#msg.ok{color:var(--ok)}#msg.er{color:var(--er)}
+button.alt{background:transparent;color:var(--ac);border:1.5px solid var(--ac)}
+#pbox{margin-top:10px;border:1px dashed var(--bd);border-radius:10px;padding:12px;font-size:14px;color:var(--mut);min-height:44px;outline:none}
+#pbox:empty:before{content:attr(data-ph)}
+small{display:block;color:var(--mut);margin-top:16px;font-size:12.5px}
+</style></head><body><main>
+<h1>CollaNote Dark PDF</h1>
+<p class="sub">Pick an exported PDF, tap Convert, save the dark version. Everything runs on your device, nothing is uploaded.</p>
+<div class="card">
+<label id="drop" for="f"><b id="fn">Tap to choose a PDF</b><span id="fs">or drop it here</span></label>
+<input id="f" type="file" accept="application/pdf,.pdf">
+<button id="paste" class="alt">Paste copied PDF</button>
+<div id="pbox" contenteditable="true" role="textbox" aria-label="Paste area" data-ph="If that doesn’t work: tap and hold here, then choose Paste"></div>
+<button id="go" disabled>Convert</button>
+<div class="bar" id="bar"><i id="fill"></i></div>
+<div id="msg"></div>
+<button id="share" style="display:none">Share / Save / Copy…</button>
+<button id="dl" class="alt" style="display:none">Download file</button>
+</div>
+<small>Matches CollaNote’s Smart Dark Mode: scans darken without re-compression, pen colors are remapped, highlights stay visible. Text, links and bookmarks are kept. Very large books (500+ pages) need a recent iPad; on a phone, convert in parts if it stops.</small>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script>
+// ===== CORE (testable in node) =====
+function dmFmt(x){ return (Math.round(x*10000)/10000).toString(); }
+function dmMapInk(r,g,b){
+  const mx=Math.max(r,g,b), mn=Math.min(r,g,b);
+  if(mx-mn<0.08){ const a=(r+g+b)/3; const v=Math.min(1,Math.max(0,0.94-0.583*a)); return [v, Math.min(1,v*1.008), Math.min(1,v*1.025)]; }
+  let h; const d=mx-mn;
+  if(mx===r) h=((g-b)/d)%6; else if(mx===g) h=(b-r)/d+2; else h=(r-g)/d+4;
+  h=(h*60+360)%360;
+  const pts=[[0,1],[20,.93],[52,1.13],[100,.76],[140,.85],[200,1],[360,1]];
+  let gain=1;
+  for(let i=0;i<pts.length-1;i++){ const [a,ga]=pts[i],[c,gc]=pts[i+1]; if(h>=a&&h<=c){ gain=ga+(gc-ga)*(h-a)/(c-a); break; } }
+  return [Math.min(1,r*gain),Math.min(1,g*gain),Math.min(1,b*gain)];
+}
+const DM_BG=0.155, DM_HI=0.607, DM_LO=0.157;
+const RE_RGB=/(^|\s)(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(sc|scn|rg|SC|SCN|RG)(?=\s|$)/g;
+const RE_G=/(^|\s)(-?\d*\.?\d+)\s+(g|G)(?=\s|$)/g;
+function dmBytesToStr(u8){ let s=''; for(let i=0;i<u8.length;i+=8192) s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192)); return s; }
+function dmStrToBytes(s){ const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i)&255; return u; }
+function dmRemap(str, fn){
+  return str.replace(RE_RGB,(m,p,a,b,c,op)=>{ const o=fn(+a,+b,+c); return p+dmFmt(o[0])+' '+dmFmt(o[1])+' '+dmFmt(o[2])+' '+op; })
+            .replace(RE_G,(m,p,a,op)=>{ const o=fn(+a,+a,+a); return p+dmFmt(o[0])+' '+op; });
+}
+const dmInk=(r,g,b)=>dmMapInk(r,g,b);
+const dmScan=(r,g,b)=>[r,g,b].map(v=>DM_HI-v*(DM_HI-DM_LO));
+
+async function convertPdf(bytes, onProgress, L){
+  const {PDFDocument,PDFName,PDFDict,PDFArray,PDFRawStream,PDFStream,PDFRef,decodePDFRawStream}=L;
+  const doc=await PDFDocument.load(bytes,{updateMetadata:false,ignoreEncryption:false});
+  const ctx=doc.context, pages=doc.getPages(), n=pages.length, seen=new Set();
+  const N=(x)=>PDFName.of(x);
+  const look=(v)=>ctx.lookup(v);
+  const decode=(st)=>{ try{ return decodePDFRawStream(st).decode(); }catch(e){ return st.getContents(); } };
+  function processResources(res){
+    if(!(res instanceof PDFDict)) return;
+    const gsd=look(res.get(N('ExtGState')));
+    if(gsd instanceof PDFDict) for(const [k,v] of gsd.entries()){
+      const g=look(v); if(g instanceof PDFDict){ const bm=g.get(N('BM')); if(bm&&bm.toString()==='/Darken') g.set(N('BM'),N('Normal')); }
+    }
+    const xo=look(res.get(N('XObject')));
+    if(!(xo instanceof PDFDict)) return;
+    for(const [k,ref] of xo.entries()){
+      const key=ref instanceof PDFRef?ref.toString():null;
+      if(key){ if(seen.has(key)) continue; seen.add(key); }
+      const x=look(ref); if(!x||!x.dict) continue;
+      const st=x.dict.get(N('Subtype')); const sub=st&&st.toString();
+      if(sub==='/Image'){
+        const im=x.dict.get(N('ImageMask')); if(im&&im.toString()==='true') continue;
+        let cs=look(x.dict.get(N('ColorSpace'))), name='', nc=3;
+        if(cs instanceof PDFArray){ name=look(cs.get(0)).toString(); if(name==='/ICCBased'){ const p=look(cs.get(1)); const nn=p&&p.dict&&look(p.dict.get(N('N'))); nc=nn?nn.asNumber():3; } }
+        else if(cs) name=cs.toString();
+        if(name==='/Indexed'||name==='/DeviceCMYK'||nc===4||name==='/Lab') continue;
+        if(name==='/DeviceGray') nc=1;
+        const arr=[]; for(let i=0;i<nc;i++) arr.push(DM_HI,DM_LO);
+        x.dict.set(N('Decode'),ctx.obj(arr));
+      } else if(sub==='/Form'){
+        processResources(look(x.dict.get(N('Resources'))));
+        const txt=dmBytesToStr(decode(x)); const out=dmRemap(txt,dmScan);
+        if(out!==txt && ref instanceof PDFRef){
+          const d=x.dict.clone(ctx); d.delete(N('Filter')); d.delete(N('DecodeParms')); d.delete(N('Length'));
+          ctx.assign(ref, ctx.flateStream(dmStrToBytes(out), Object.fromEntries([...d.entries()].map(([a,b])=>[a.decodeText(),b]))));
+        }
+      }
+    }
+  }
+  const t0=Date.now();
+  for(let i=0;i<n;i++){
+    const page=pages[i];
+    processResources(page.node.Resources());
+    const oldRaw=page.node.get(N('Contents')); let c=look(oldRaw), parts=[];
+    if(c instanceof PDFArray){ for(let j=0;j<c.size();j++) parts.push(dmBytesToStr(decode(look(c.get(j))))); }
+    else if(c) parts.push(dmBytesToStr(decode(c)));
+    const mb=page.getMediaBox();
+    const bg='q '+DM_BG+' '+DM_BG+' '+DM_BG+' rg '+mb.x+' '+mb.y+' '+mb.width+' '+mb.height+' re f Q\n';
+    const ink=dmRemap(parts.join('\n'),dmInk);
+    page.node.set(N('Contents'), ctx.register(ctx.flateStream(dmStrToBytes(bg+ink))));
+    if(oldRaw instanceof PDFRef) ctx.delete(oldRaw);
+    else if(oldRaw instanceof PDFArray) for(let j=0;j<oldRaw.size();j++){ const r=oldRaw.get(j); if(r instanceof PDFRef) ctx.delete(r); }
+    if(onProgress && (i%5===0||i===n-1)){ const el=(Date.now()-t0)/1000; onProgress(i+1,n,el/(i+1)*(n-i-1)); await new Promise(r=>setTimeout(r,0)); }
+  }
+  return await doc.save({useObjectStreams:true});
+}
+// ===== END CORE =====
+const $=id=>document.getElementById(id);
+let file=null,outBytes=null,outName='';
+const msg=(t,c)=>{$('msg').textContent=t;$('msg').className=c||''};
+const mb=b=>(b/1048576).toFixed(1)+' MB';
+function pick(fl){ if(!fl) return; if(!/\.pdf$/i.test(fl.name)){msg('Please choose a PDF file.','er');return;}
+  file=fl; outBytes=null; $('fn').textContent=fl.name; $('fs').textContent=mb(fl.size); $('go').disabled=false; $('share').style.display='none'; $('dl').style.display='none'; $('bar').style.display='none'; msg(''); }
+$('f').onchange=e=>pick(e.target.files[0]);
+const dz=$('drop');
+dz.ondragover=e=>{e.preventDefault();dz.classList.add('on')}; dz.ondragleave=()=>dz.classList.remove('on');
+dz.ondrop=e=>{e.preventDefault();dz.classList.remove('on');pick(e.dataTransfer.files[0])};
+$('go').onclick=async()=>{
+  $('go').disabled=true; $('share').style.display='none'; $('dl').style.display='none'; $('bar').style.display='block'; $('fill').style.width='2%'; msg('Reading file…');
+  try{
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    const t0=Date.now();
+    outBytes=await convertPdf(bytes,(i,n,eta)=>{ $('fill').style.width=(i/n*96+2)+'%'; msg('Page '+i+' of '+n+(eta>1?' · about '+Math.ceil(eta)+' s left':'')); },PDFLib);
+    $('fill').style.width='100%'; outName=file.name.replace(/\.pdf$/i,'')+'_dark.pdf';
+    msg('Done in '+((Date.now()-t0)/1000).toFixed(1)+' s · '+mb(file.size)+' → '+mb(outBytes.length),'ok');
+    $('share').style.display='block'; $('dl').style.display='block';
+  }catch(e){ console.error(e); msg('Could not convert this file: '+(e&&e.message?e.message:e)+'. If it is password protected, remove the password first.','er'); }
+  $('go').disabled=false;
+};
+function pdfFile(){ return new File([outBytes],outName,{type:'application/pdf'}); }
+$('share').onclick=async()=>{
+  if(!outBytes) return; const f=pdfFile();
+  try{
+    if(navigator.canShare&&navigator.canShare({files:[f]})){ await navigator.share({files:[f],title:outName}); return; }
+  }catch(e){ if(e&&e.name==='AbortError') return; }
+  msg('Sharing isn’t available here, using download instead.'); $('dl').click();
+};
+async function fromClipboard(){
+  msg('Looking at clipboard…');
+  try{
+    const items=await navigator.clipboard.read();
+    for(const it of items){ for(const ty of it.types){ if(ty==='application/pdf'||ty.indexOf('pdf')>-1){ const b=await it.getType(ty); pick(new File([b],'pasted.pdf',{type:'application/pdf'})); msg('PDF pasted. Tap Convert.','ok'); return; } } }
+    msg('No PDF found on the clipboard. Try the paste box below, or choose the file.','er');
+  }catch(e){ msg('Couldn’t read the clipboard. Tap and hold in the paste box below and choose Paste.','er'); $('pbox').focus(); }
+}
+$('paste').onclick=fromClipboard;
+function onPaste(e){
+  const fl=e.clipboardData&&e.clipboardData.files&&e.clipboardData.files[0];
+  if(fl){ e.preventDefault(); pick(fl); msg('PDF pasted. Tap Convert.','ok'); }
+  else if(e.target&&e.target.id==='pbox'){ e.preventDefault(); msg('That paste had no file in it. Use “Tap to choose a PDF” instead (Files → your PDF).','er'); }
+}
+document.addEventListener('paste',onPaste);
+$('pbox').addEventListener('input',()=>{$('pbox').textContent='';});
+$('dl').onclick=async()=>{
+  if(!outBytes) return;
+  let d=null; try{ d=await (window.claude&&claude.use?claude.use('downloads'):null);}catch(e){}
+  if(d){ try{ await d.save({filename:outName,data:new Blob([outBytes],{type:'application/pdf'})}); }catch(e){ if(!e||e.code!=='declined') msg('Save failed: '+(e&&e.message||e),'er'); } }
+  else { const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([outBytes],{type:'application/pdf'})); a.download=outName; document.body.appendChild(a); a.click(); a.remove(); }
+};
+</script></body></html>
