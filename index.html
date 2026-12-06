@@ -24,7 +24,7 @@ button:disabled{opacity:.45}
 #msg{margin-top:12px;color:var(--mut);font-size:14px;min-height:20px;word-break:break-word}
 #msg.ok{color:var(--ok)}#msg.er{color:var(--er)}
 button.alt{background:transparent;color:var(--ac);border:1.5px solid var(--ac)}
-#pbox{margin-top:10px;border:1px dashed var(--bd);border-radius:10px;padding:12px;font-size:14px;color:var(--mut);min-height:44px;outline:none}
+#pbox{margin-top:10px;border:1px dashed var(--bd);border-radius:10px;padding:12px;font-size:14px;color:var(--mut);min-height:70px;outline:none}
 #pbox:empty:before{content:attr(data-ph)}
 small{display:block;color:var(--mut);margin-top:16px;font-size:12.5px}
 </style></head><body><main>
@@ -157,21 +157,27 @@ $('share').onclick=async()=>{
   }catch(e){ if(e&&e.name==='AbortError') return; }
   msg('Sharing isn’t available here, using download instead.'); $('dl').click();
 };
+function describe(cd){ const ty=[...(cd.types||[])].join(', ')||'nothing'; const it=[...(cd.items||[])].map(i=>i.kind+':'+i.type).join(', '); return 'Types: '+ty+(it?' | Items: '+it:'')+' | Files: '+(cd.files?cd.files.length:0); }
+function grab(cd){
+  let f=cd.files&&cd.files[0];
+  if(!f&&cd.items){ for(const i of cd.items){ if(i.kind==='file'){ f=i.getAsFile(); if(f) break; } } }
+  return f||null;
+}
+function handlePasteData(cd){
+  const f=grab(cd);
+  if(f&&(/pdf/i.test(f.type)||/\.pdf$/i.test(f.name)||!f.type)){ pick(new File([f],f.name||'pasted.pdf',{type:'application/pdf'})); msg('PDF pasted. Tap Convert.','ok'); return true; }
+  msg('No PDF came through. '+describe(cd)+'  → Send me this line and use “Tap to choose a PDF” for now.','er'); return false;
+}
 async function fromClipboard(){
-  msg('Looking at clipboard…');
+  msg('Reading clipboard…');
   try{
-    const items=await navigator.clipboard.read();
-    for(const it of items){ for(const ty of it.types){ if(ty==='application/pdf'||ty.indexOf('pdf')>-1){ const b=await it.getType(ty); pick(new File([b],'pasted.pdf',{type:'application/pdf'})); msg('PDF pasted. Tap Convert.','ok'); return; } } }
-    msg('No PDF found on the clipboard. Try the paste box below, or choose the file.','er');
-  }catch(e){ msg('Couldn’t read the clipboard. Tap and hold in the paste box below and choose Paste.','er'); $('pbox').focus(); }
+    const items=await navigator.clipboard.read(); const seen=[];
+    for(const it of items){ for(const ty of it.types){ seen.push(ty); if(ty.indexOf('pdf')>-1||ty==='application/octet-stream'){ const b=await it.getType(ty); pick(new File([b],'pasted.pdf',{type:'application/pdf'})); msg('PDF pasted. Tap Convert.','ok'); return; } } }
+    msg('Clipboard had no PDF (found: '+(seen.join(', ')||'nothing')+'). Now tap and hold in the box below and choose Paste.','er'); $('pbox').focus();
+  }catch(e){ msg('Tap and hold in the box below, then choose Paste.','er'); $('pbox').focus(); }
 }
 $('paste').onclick=fromClipboard;
-function onPaste(e){
-  const fl=e.clipboardData&&e.clipboardData.files&&e.clipboardData.files[0];
-  if(fl){ e.preventDefault(); pick(fl); msg('PDF pasted. Tap Convert.','ok'); }
-  else if(e.target&&e.target.id==='pbox'){ e.preventDefault(); msg('That paste had no file in it. Use “Tap to choose a PDF” instead (Files → your PDF).','er'); }
-}
-document.addEventListener('paste',onPaste);
+document.addEventListener('paste',e=>{ if(!e.clipboardData) return; e.preventDefault(); handlePasteData(e.clipboardData); });
 $('pbox').addEventListener('input',()=>{$('pbox').textContent='';});
 $('dl').onclick=async()=>{
   if(!outBytes) return;
